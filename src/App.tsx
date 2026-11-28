@@ -103,6 +103,27 @@ export default function App() {
       .order("created_at", { ascending: true })
       .limit(500);
     if (error) {
+      // Reserva: se o files-setup.sql ainda não rodou, as colunas de anexo
+      // não existem — carrega só as colunas antigas para o chat não parar.
+      if (error.message.includes("file_")) {
+        const fallback = await supabase
+          .from("messages")
+          .select("id, name, content, created_at")
+          .order("created_at", { ascending: true })
+          .limit(500);
+        if (!fallback.error) {
+          setMessages(
+            (fallback.data ?? []).map((m) => ({
+              ...m,
+              file_url: null,
+              file_name: null,
+              file_size: null,
+              file_type: null,
+            }))
+          );
+          return;
+        }
+      }
       setError("Não consegui carregar as mensagens: " + error.message);
       return;
     }
