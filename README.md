@@ -17,6 +17,13 @@ a lista se atualiza sozinha.
 5. Publique por cliques (Publish) e teste: abra o site publicado, escreva um
    nome e uma mensagem e veja ela aparecer na lista.
 
+## Áudio
+
+O botão "Gravar áudio" grava pelo microfone e envia a mensagem de voz para o
+chat. Antes de usar, rode o `audio-setup.sql` no banco uma vez (cria o bucket
+público `audios` com leitura e envio liberados). O áudio vai como arquivo
+`.webm` no bucket e o link público fica na mensagem, com o prefixo `AUDIO:`.
+
 ## Desenvolvimento local
 
 ```bash
