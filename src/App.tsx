@@ -3,12 +3,30 @@ import { supabase, supabaseConfigured } from "./supabaseClient";
 
 const MAX_LEN = 20000;
 const AUDIO_PREFIX = "AUDIO:";
+const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
+
+// Extensões aceitas: imagens, PDF, documentos, áudio, vídeo e zip.
+const FILE_ACCEPT =
+  "image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.md,.rtf,.odt,.ods,.odp,audio/*,video/*,.zip,.rar,.7z";
+
+const ALLOWED_EXTENSIONS = new Set([
+  "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "avif",
+  "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md",
+  "rtf", "odt", "ods", "odp",
+  "mp3", "wav", "ogg", "opus", "m4a", "flac", "aac",
+  "mp4", "mov", "mkv", "avi",
+  "zip", "rar", "7z",
+]);
 
 type Message = {
   id: number;
   name: string;
   content: string;
   created_at: string;
+  file_url: string | null;
+  file_name: string | null;
+  file_size: number | null;
+  file_type: string | null;
 };
 
 function formatTime(iso: string) {
@@ -26,6 +44,39 @@ function formatRecTime(seconds: number) {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isAllowedFile(file: File) {
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return ALLOWED_EXTENSIONS.has(ext);
+}
+
+// Baixa o arquivo de verdade: busca o conteúdo e força o download com o nome
+// original. O atributo download sozinho é ignorado pelo navegador quando a URL
+// é de outra origem (o Storage do Supabase), então o fetch garante o download.
+// Se o fetch falhar, abre o arquivo numa nova aba como reserva.
+async function downloadFile(url: string, fileName: string) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("download falhou");
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  } catch {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [name, setName] = useState(
@@ -33,10 +84,12 @@ export default function App() {
   );
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -46,7 +99,7 @@ export default function App() {
     if (!supabase) return;
     const { data, error } = await supabase
       .from("messages")
-      .select("id, name, content, created_at")
+      .select("id, name, content, created_at, file_url, file_name, file_size, file_type")
       .order("created_at", { ascending: true })
       .limit(500);
     if (error) {
@@ -114,6 +167,70 @@ export default function App() {
     setSending(false);
     if (error) {
       setError("Não consegui enviar a mensagem: " + error.message);
+      return;
+    }
+    localStorage.setItem("chat-simples-nome", trimmedName);
+    setText("");
+    load();
+  }
+
+  async function sendFile(file: File) {
+    if (!name.trim()) {
+      setError("Escreva seu nome antes de enviar o arquivo.");
+      return;
+    }
+    if (!supabase) {
+      setError("Chat sem banco configurado. Fale com o administrador.");
+      return;
+    }
+    if (file.size > MAX_FILE_SIZE) {
+      setError(
+        `O arquivo "${file.name}" tem ${formatFileSize(file.size)} e passa do limite de 25 MB por arquivo.`
+      );
+      return;
+    }
+    if (!isAllowedFile(file)) {
+      setError(
+        `O tipo do arquivo "${file.name}" não é aceito. Envie imagem, PDF, documento, áudio, vídeo ou zip.`
+      );
+      return;
+    }
+    setUploading(true);
+    setError("");
+    const safeName = file.name.replace(/[^\w.()\- ]+/g, "_");
+    const storageName = `${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2)}-${safeName}`;
+    const { error: uploadError } = await supabase.storage
+      .from("chat-files")
+      .upload(storageName, file, {
+        contentType: file.type || undefined,
+      });
+    if (uploadError) {
+      setUploading(false);
+      setError(
+        "Não consegui enviar o arquivo: " +
+          uploadError.message +
+          " (o administrador precisa rodar o files-setup.sql no banco)."
+      );
+      return;
+    }
+    const { data } = supabase.storage.from("chat-files").getPublicUrl(storageName);
+    const trimmedName = name.trim();
+    const trimmedText = text.trim();
+    const { error } = await supabase.from("messages").insert({
+      name: trimmedName,
+      // Sem legenda, o nome do arquivo vira o conteúdo (a política da tabela
+      // exige content com 1 a 20.000 caracteres).
+      content: trimmedText || file.name,
+      file_url: data.publicUrl,
+      file_name: file.name,
+      file_size: file.size,
+      file_type: file.type || null,
+    });
+    setUploading(false);
+    if (error) {
+      setError("Não consegui enviar o arquivo: " + error.message);
       return;
     }
     localStorage.setItem("chat-simples-nome", trimmedName);
@@ -226,6 +343,63 @@ export default function App() {
     load();
   }
 
+  function renderMessage(m: Message) {
+    if (m.file_url) {
+      const isImage = m.file_type?.startsWith("image/") ?? false;
+      return (
+        <div className="file-attachment">
+          {m.content !== m.file_name && <p>{m.content}</p>}
+          {isImage && (
+            <a href={m.file_url} target="_blank" rel="noopener noreferrer">
+              <img
+                className="file-preview"
+                src={m.file_url}
+                alt={m.file_name ?? "imagem anexada"}
+              />
+            </a>
+          )}
+          <div className="file-info">
+            <span className="file-name">{m.file_name ?? "arquivo"}</span>
+            {m.file_size != null && (
+              <span className="file-size">{formatFileSize(m.file_size)}</span>
+            )}
+            <a
+              className="download-link"
+              href={m.file_url}
+              download={m.file_name ?? undefined}
+              onClick={(e) => {
+                e.preventDefault();
+                void downloadFile(m.file_url!, m.file_name ?? "arquivo");
+              }}
+            >
+              Baixar
+            </a>
+          </div>
+        </div>
+      );
+    }
+    if (m.content.startsWith(AUDIO_PREFIX)) {
+      const audioUrl = m.content.slice(AUDIO_PREFIX.length);
+      return (
+        <div className="audio-message">
+          <audio controls preload="metadata" src={audioUrl} />
+          <a
+            className="download-link"
+            href={audioUrl}
+            download={`audio-${m.id}.webm`}
+            onClick={(e) => {
+              e.preventDefault();
+              void downloadFile(audioUrl, `audio-${m.id}.webm`);
+            }}
+          >
+            Baixar áudio
+          </a>
+        </div>
+      );
+    }
+    return <p>{m.content}</p>;
+  }
+
   return (
     <div className="page">
       <header className="header">
@@ -254,15 +428,7 @@ export default function App() {
                 <strong>{m.name}</strong>
                 <span>{formatTime(m.created_at)}</span>
               </div>
-              {m.content.startsWith(AUDIO_PREFIX) ? (
-                <audio
-                  controls
-                  preload="metadata"
-                  src={m.content.slice(AUDIO_PREFIX.length)}
-                />
-              ) : (
-                <p>{m.content}</p>
-              )}
+              {renderMessage(m)}
             </div>
           ))}
         </div>
@@ -292,20 +458,29 @@ export default function App() {
               {text.length.toLocaleString("pt-BR")} /{" "}
               {MAX_LEN.toLocaleString("pt-BR")} caracteres
             </span>
-            <button onClick={send} disabled={sending || recording}>
+            <button onClick={send} disabled={sending || recording || uploading}>
               {sending ? "Enviando..." : "Enviar mensagem"}
             </button>
           </div>
 
           <div className="composer-row">
             {!recording ? (
-              <button
-                className="record-button"
-                onClick={startRecording}
-                disabled={sending}
-              >
-                Gravar áudio
-              </button>
+              <>
+                <button
+                  className="record-button"
+                  onClick={startRecording}
+                  disabled={sending || uploading}
+                >
+                  Gravar áudio
+                </button>
+                <button
+                  className="attach-button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sending || uploading}
+                >
+                  {uploading ? "Enviando arquivo..." : "Anexar arquivo"}
+                </button>
+              </>
             ) : (
               <>
                 <span className="recording-indicator">
@@ -326,6 +501,18 @@ export default function App() {
               </>
             )}
           </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={FILE_ACCEPT}
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              // Limpa o valor para permitir escolher o mesmo arquivo de novo.
+              e.target.value = "";
+              if (f) void sendFile(f);
+            }}
+          />
           {error && <p className="error">{error}</p>}
         </div>
       </main>

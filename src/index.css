@@ -172,6 +172,59 @@ button:disabled {
   margin-top: 4px;
 }
 
+.attach-button {
+  background: #1f2937;
+  color: #e6e6e6;
+  border: 1px solid #2a333d;
+}
+
+.audio-message {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.file-attachment {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.file-preview {
+  max-width: 100%;
+  border-radius: 8px;
+  display: block;
+}
+
+.file-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+
+.file-name {
+  overflow-wrap: anywhere;
+}
+
+.file-size {
+  color: #9aa4b0;
+  font-size: 13px;
+}
+
+.download-link {
+  color: #34d399;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.download-link:hover {
+  text-decoration: underline;
+}
+
 .error {
   color: #ff8a8a;
   margin: 0;
