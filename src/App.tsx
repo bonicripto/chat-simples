@@ -100,8 +100,7 @@ export default function App() {
     const { data, error } = await supabase
       .from("messages")
       .select("id, name, content, created_at, file_url, file_name, file_size, file_type")
-      .order("created_at", { ascending: false })
-      .limit(500);
+      .order("created_at", { ascending: true });
     if (error) {
       // Reserva: se o files-setup.sql ainda não rodou, as colunas de anexo
       // não existem — carrega só as colunas antigas para o chat não parar.
@@ -109,11 +108,10 @@ export default function App() {
         const fallback = await supabase
           .from("messages")
           .select("id, name, content, created_at")
-          .order("created_at", { ascending: false })
-          .limit(500);
+          .order("created_at", { ascending: true });
         if (!fallback.error) {
           setMessages(
-            [...(fallback.data ?? [])].reverse().map((m) => ({
+            (fallback.data ?? []).map((m) => ({
               ...m,
               file_url: null,
               file_name: null,
@@ -127,10 +125,10 @@ export default function App() {
       setError("Não consegui carregar as mensagens: " + error.message);
       return;
     }
-    // Últimas 500 (ordem desc) e inverte p/ exibir em ordem cronológica.
-    // Antes: asc + limit 500 mostrava só as 500 MAIS ANTIGAS — depois de 500
-    // mensagens nada novo aparecia na tela (o Godoy mandou 6x e nada aparecia).
-    setMessages([...(data ?? [])].reverse());
+    // Sem limite (ordem do Vítor 28/11 22:08): carrega TODAS as mensagens.
+    // Antes tinha .limit(500) com asc — mostrava só as 500 mais antigas e
+    // nada novo aparecia na tela depois de 500 msgs (o Godoy mandou 6x).
+    setMessages(data ?? []);
   }
 
   useEffect(() => {
