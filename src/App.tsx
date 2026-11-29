@@ -100,7 +100,7 @@ export default function App() {
     const { data, error } = await supabase
       .from("messages")
       .select("id, name, content, created_at, file_url, file_name, file_size, file_type")
-      .order("created_at", { ascending: true })
+      .order("created_at", { ascending: false })
       .limit(500);
     if (error) {
       // Reserva: se o files-setup.sql ainda não rodou, as colunas de anexo
@@ -109,11 +109,11 @@ export default function App() {
         const fallback = await supabase
           .from("messages")
           .select("id, name, content, created_at")
-          .order("created_at", { ascending: true })
+          .order("created_at", { ascending: false })
           .limit(500);
         if (!fallback.error) {
           setMessages(
-            (fallback.data ?? []).map((m) => ({
+            [...(fallback.data ?? [])].reverse().map((m) => ({
               ...m,
               file_url: null,
               file_name: null,
@@ -127,7 +127,10 @@ export default function App() {
       setError("Não consegui carregar as mensagens: " + error.message);
       return;
     }
-    setMessages(data ?? []);
+    // Últimas 500 (ordem desc) e inverte p/ exibir em ordem cronológica.
+    // Antes: asc + limit 500 mostrava só as 500 MAIS ANTIGAS — depois de 500
+    // mensagens nada novo aparecia na tela (o Godoy mandou 6x e nada aparecia).
+    setMessages([...(data ?? [])].reverse());
   }
 
   useEffect(() => {
