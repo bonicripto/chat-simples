@@ -10,7 +10,7 @@ body {
 }
 
 .page {
-  max-width: 720px;
+  max-width: 980px;
   margin: 0 auto;
   min-height: 100vh;
   display: flex;
@@ -37,12 +37,127 @@ body {
   margin-bottom: 16px;
 }
 
+.chat-layout {
+  flex: 1;
+  display: flex;
+  gap: 12px;
+  min-height: 0;
+}
+
+.groups-sidebar {
+  width: 200px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #171d24;
+  border: 1px solid #2a333d;
+  border-radius: 12px;
+  padding: 12px;
+  align-self: flex-start;
+  position: sticky;
+  top: 16px;
+}
+
+.groups-sidebar h2 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #9aa4b0;
+}
+
+.group-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: #e6e6e6;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.group-item:hover {
+  background: #232c36;
+}
+
+.group-item.active {
+  background: #232c36;
+  border-color: #10b981;
+  color: #34d399;
+}
+
+.group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-badge {
+  background: #10b981;
+  color: #06281d;
+  border-radius: 999px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.groups-chips {
+  display: none;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  background: #171d24;
+  color: #e6e6e6;
+  border: 1px solid #2a333d;
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.group-chip.active {
+  border-color: #10b981;
+  color: #34d399;
+}
+
+@media (max-width: 899px) {
+  .groups-sidebar {
+    display: none;
+  }
+
+  .groups-chips {
+    display: flex;
+  }
+}
+
 .chat {
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+  min-width: 0;
 }
 
 .messages {
