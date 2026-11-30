@@ -35,6 +35,29 @@ type Group = {
   created_at: string;
 };
 
+type GroupMember = {
+  id: number;
+  group_id: number;
+  name: string;
+  role: string;
+  status: string;
+  created_at: string;
+};
+
+type GroupRequest = {
+  id: number;
+  group_id: number;
+  name: string;
+  status: string;
+  created_at: string;
+};
+
+// Modelo de acesso (ordem do Vítor 30/11 ~15:45): o app NÃO tem login — a
+// identidade é o nome digitado. O administrador é o Baldo, reconhecido pela
+// função (role 'admin' em group_members), não por uma senha. Sem login, o
+// controle é por nome: qualquer um pode digitar "Bidu" — ver o aviso no
+// access-setup.sql e no README antes de tratar isto como segurança.
+
 // Usado quando o groups-setup.sql ainda não foi aplicado: o chat inteiro
 // vira um único grupo Geral, sem filtro.
 const GERAL_FALLBACK: Group = {
@@ -110,6 +133,19 @@ export default function App() {
   const [groups, setGroups] = useState<Group[]>([GERAL_FALLBACK]);
   const [activeGroup, setActiveGroup] = useState<Group | null>(null);
   const [groupsAvailable, setGroupsAvailable] = useState(true);
+  // Modelo de acesso (ordem do Vítor 30/11 ~15:45): ninguém vê grupos nem
+  // mensagens sem ser membro. accessAvailable=false significa que o
+  // access-setup.sql ainda não rodou — aí o chat fica aberto como antes.
+  const [accessAvailable, setAccessAvailable] = useState(false);
+  const [accessChecked, setAccessChecked] = useState(false);
+  const [myGroups, setMyGroups] = useState<Group[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [myRequests, setMyRequests] = useState<GroupRequest[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<GroupRequest[]>([]);
+  const [allMembers, setAllMembers] = useState<GroupMember[]>([]);
+  const [requestGroupId, setRequestGroupId] = useState<number | null>(null);
+  const [requestBusy, setRequestBusy] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
   const [unread, setUnread] = useState<Record<string, number>>({});
   const [name, setName] = useState(
     () => localStorage.getItem("chat-simples-nome") || ""
@@ -131,6 +167,18 @@ export default function App() {
   const groupsRef = useRef<Group[]>([GERAL_FALLBACK]);
   const activeGroupRef = useRef<Group | null>(null);
   const groupsAvailableRef = useRef(true);
+  const accessAvailableRef = useRef(false);
+  const myGroupsRef = useRef<Group[]>([]);
+  const nameRef = useRef(name);
+
+  useEffect(() => {
+    nameRef.current = name;
+  }, [name]);
+
+  function setAccessAvailableBoth(value: boolean) {
+    accessAvailableRef.current = value;
+    setAccessAvailable(value);
+  }
 
   function setGroupsAvailableBoth(value: boolean) {
     groupsAvailableRef.current = value;
@@ -155,23 +203,238 @@ export default function App() {
       activeGroupRef.current = GERAL_FALLBACK;
       setGroups([GERAL_FALLBACK]);
       setActiveGroup(GERAL_FALLBACK);
+      setAccessChecked(true);
       load();
       return;
     }
     setGroupsAvailableBoth(true);
     groupsRef.current = data;
     setGroups(data);
+    if (requestGroupId == null) setRequestGroupId(data[0].id);
     // Grupos nunca visitados começam como "vistos agora": o badge só conta
     // o que chegar depois da primeira visita.
     for (const g of data) {
       if (!localStorage.getItem(seenKey(g.slug))) markSeen(g.slug);
     }
+    const savedName = localStorage.getItem("chat-simples-nome") || "";
+    if (savedName.trim()) {
+      // Nome já salvo: verifica em quais grupos ele é membro.
+      await checkAccess(savedName);
+    } else {
+      // Sem nome salvo: mostra a tela de entrada (só pede o nome, sem
+      // listar grupos nem mensagens).
+      setAccessChecked(true);
+    }
+  }
+
+  // Modelo de acesso: verifica em quais grupos o nome digitado é membro e
+  // ajusta a tela (chat com os grupos dele, ou só a tela de solicitação).
+  // Quando o access-setup.sql ainda não rodou (tabela group_members não
+  // existe), o chat continua ABERTO como antes — nada quebra.
+  async function checkAccess(typedName: string, silent = false) {
+    if (!supabase) return;
+    const trimmed = typedName.trim();
+    if (!trimmed) {
+      setAccessChecked(true);
+      setMyGroups([]);
+      myGroupsRef.current = [];
+      return;
+    }
+    const { data: members, error } = await supabase
+      .from("group_members")
+      .select("group_id, role, status")
+      .ilike("name", trimmed);
+    if (error) {
+      if (error.message.includes("group_members")) {
+        // access-setup.sql ainda não aplicado: modo aberto.
+        setAccessAvailableBoth(false);
+        setAccessChecked(true);
+        setMyGroups(groupsRef.current);
+        myGroupsRef.current = groupsRef.current;
+        setIsAdmin(false);
+        const saved = localStorage.getItem(ACTIVE_GROUP_KEY) || "geral";
+        const active =
+          groupsRef.current.find((g) => g.slug === saved) ??
+          groupsRef.current[0];
+        activeGroupRef.current = active;
+        setActiveGroup(active);
+        load();
+        return;
+      }
+      if (!silent) setError("Não consegui verificar seu acesso: " + error.message);
+      return;
+    }
+    setAccessAvailableBoth(true);
+    const active = ((members ?? []) as GroupMember[]).filter(
+      (m) => m.status === "active"
+    );
+    const mine = groupsRef.current.filter((g) =>
+      active.some((m) => m.group_id === g.id)
+    );
+    const admin = active.some((m) => m.role === "admin");
+    setMyGroups(mine);
+    myGroupsRef.current = mine;
+    setIsAdmin(admin);
+    setAccessChecked(true);
+    // Solicitações pendentes deste nome (para a tela de solicitação).
+    const { data: reqs } = await supabase
+      .from("group_requests")
+      .select("id, group_id, name, status, created_at")
+      .ilike("name", trimmed)
+      .eq("status", "pending")
+      .order("created_at", { ascending: true });
+    setMyRequests(((reqs ?? []) as unknown as GroupRequest[]) ?? []);
+    if (mine.length === 0) {
+      // Sem acesso a nenhum grupo: só a tela de solicitação.
+      setMessages([]);
+      activeGroupRef.current = null;
+      setActiveGroup(null);
+      if (admin) void loadAdminData();
+      return;
+    }
     const saved = localStorage.getItem(ACTIVE_GROUP_KEY) || "geral";
-    const active = data.find((g) => g.slug === saved) ?? data[0];
-    activeGroupRef.current = active;
-    setActiveGroup(active);
-    load();
+    const nextActive = mine.find((g) => g.slug === saved) ?? mine[0];
+    if (activeGroupRef.current?.id !== nextActive.id) {
+      activeGroupRef.current = nextActive;
+      setActiveGroup(nextActive);
+      load();
+    } else if (!silent) {
+      load();
+    }
     void refreshUnread();
+    if (admin) void loadAdminData();
+  }
+
+  // Painel do administrador (Baldo): solicitações pendentes + membros.
+  async function loadAdminData() {
+    if (!supabase) return;
+    const { data: reqs } = await supabase
+      .from("group_requests")
+      .select("id, group_id, name, status, created_at")
+      .eq("status", "pending")
+      .order("created_at", { ascending: true });
+    setPendingRequests(((reqs ?? []) as unknown as GroupRequest[]) ?? []);
+    const { data: members } = await supabase
+      .from("group_members")
+      .select("id, group_id, name, role, status, created_at")
+      .eq("status", "active")
+      .order("created_at", { ascending: true });
+    setAllMembers(((members ?? []) as unknown as GroupMember[]) ?? []);
+  }
+
+  async function submitRequest() {
+    const trimmed = name.trim();
+    if (!trimmed || requestGroupId == null || !supabase) return;
+    setRequestBusy(true);
+    setError("");
+    const { error } = await supabase
+      .from("group_requests")
+      .insert({ group_id: requestGroupId, name: trimmed, status: "pending" });
+    setRequestBusy(false);
+    if (error) {
+      // Já existe pedido pendente (índice único) — só atualiza o estado.
+      if (error.code === "23505") {
+        await checkAccess(trimmed);
+        return;
+      }
+      setError("Não consegui enviar a solicitação: " + error.message);
+      return;
+    }
+    await checkAccess(trimmed);
+  }
+
+  async function approveRequest(req: GroupRequest) {
+    if (!supabase) return;
+    setAdminBusy(true);
+    const { error: memberError } = await supabase
+      .from("group_members")
+      .insert({
+        group_id: req.group_id,
+        name: req.name,
+        role: "member",
+        status: "active",
+      });
+    // 23505 = o nome já era membro (ex.: aprovar de novo) — segue mesmo assim.
+    if (memberError && memberError.code !== "23505") {
+      setAdminBusy(false);
+      setError("Não consegui aprovar: " + memberError.message);
+      return;
+    }
+    const { error } = await supabase
+      .from("group_requests")
+      .update({ status: "approved" })
+      .eq("id", req.id);
+    setAdminBusy(false);
+    if (error) {
+      setError(
+        "Aprovado no grupo, mas não consegui marcar o pedido: " + error.message
+      );
+      return;
+    }
+    void loadAdminData();
+  }
+
+  async function rejectRequest(req: GroupRequest) {
+    if (!supabase) return;
+    setAdminBusy(true);
+    const { error } = await supabase
+      .from("group_requests")
+      .update({ status: "rejected" })
+      .eq("id", req.id);
+    setAdminBusy(false);
+    if (error) {
+      setError("Não consegui rejeitar: " + error.message);
+      return;
+    }
+    void loadAdminData();
+  }
+
+  async function removeMember(member: GroupMember) {
+    if (!supabase) return;
+    setAdminBusy(true);
+    const { error } = await supabase
+      .from("group_members")
+      .delete()
+      .eq("id", member.id);
+    setAdminBusy(false);
+    if (error) {
+      setError("Não consegui remover: " + error.message);
+      return;
+    }
+    void loadAdminData();
+  }
+
+  function enterWithName(entryName: string) {
+    const trimmed = entryName.trim();
+    if (!trimmed) {
+      setError("Escreva seu nome para entrar.");
+      return;
+    }
+    localStorage.setItem("chat-simples-nome", trimmed);
+    setName(trimmed);
+    setError("");
+    void checkAccess(trimmed);
+  }
+
+  function changeName() {
+    localStorage.removeItem("chat-simples-nome");
+    setName("");
+    setMyGroups([]);
+    myGroupsRef.current = [];
+    setMyRequests([]);
+    setIsAdmin(false);
+    setPendingRequests([]);
+    setAllMembers([]);
+    setMessages([]);
+    setActiveGroup(null);
+    activeGroupRef.current = null;
+    setAccessChecked(true);
+  }
+
+  // Grupos que ESTE nome pode ver: só os que ele é membro (ou todos, no
+  // modo aberto de antes do access-setup.sql).
+  function visibleGroups(): Group[] {
+    return accessAvailable ? myGroups : groups;
   }
 
   async function fetchMessages(
@@ -195,6 +458,9 @@ export default function App() {
 
   async function load() {
     if (!supabase) return;
+    // Modelo de acesso: sem grupo ativo (tela de solicitação), não carrega
+    // mensagem nenhuma — nem em memória.
+    if (accessAvailableRef.current && !activeGroupRef.current) return;
     const group = activeGroupRef.current;
     const groupId =
       groupsAvailableRef.current && group && group.id > 0 ? group.id : null;
@@ -243,7 +509,11 @@ export default function App() {
     if (!supabase || !groupsAvailableRef.current) return;
     const active = activeGroupRef.current;
     const next: Record<string, number> = {};
-    for (const g of groupsRef.current) {
+    // Badges só dos grupos que este nome pode ver.
+    const list = accessAvailableRef.current
+      ? myGroupsRef.current
+      : groupsRef.current;
+    for (const g of list) {
       if (active && g.id === active.id) {
         next[g.slug] = 0;
         continue;
@@ -261,6 +531,10 @@ export default function App() {
   }
 
   function switchGroup(g: Group) {
+    // Não deixa abrir um grupo em que o nome não é membro (modo de acesso).
+    if (accessAvailableRef.current) {
+      if (!myGroupsRef.current.some((x) => x.id === g.id)) return;
+    }
     if (activeGroupRef.current?.id === g.id) return;
     localStorage.setItem(ACTIVE_GROUP_KEY, g.slug);
     activeGroupRef.current = g;
@@ -296,9 +570,14 @@ export default function App() {
   useEffect(() => {
     void loadGroups();
     // Reserva: atualiza a lista e os badges a cada 3 segundos mesmo sem realtime.
+    // A re-verificação silenciosa do acesso faz a aprovação aparecer sozinha:
+    // quem pediu e foi aprovado entra no grupo sem recarregar a página.
     const timer = window.setInterval(() => {
       load();
       void refreshUnread();
+      if (accessAvailableRef.current && nameRef.current.trim()) {
+        void checkAccess(nameRef.current, true);
+      }
     }, 3000);
     return () => {
       window.clearInterval(timer);
@@ -641,14 +920,34 @@ export default function App() {
     return <span className="group-badge">{count > 99 ? "99+" : count}</span>;
   }
 
+  const showEntryScreen =
+    supabaseConfigured && accessChecked && !name.trim();
+  const showRequestScreen =
+    supabaseConfigured &&
+    accessChecked &&
+    accessAvailable &&
+    name.trim() !== "" &&
+    myGroups.length === 0;
+  const showChat =
+    supabaseConfigured &&
+    accessChecked &&
+    (!accessAvailable || myGroups.length > 0);
+
   return (
     <div className="page">
       <header className="header">
         <h1>Chat Simples</h1>
         <p>
-          {activeGroup ? activeGroup.name : "Geral"} · Qualquer um entra,
-          escreve o nome e conversa. Sem login.
+          {activeGroup ? activeGroup.name : "Geral"} ·{" "}
+          {accessAvailable
+            ? "Acesso por solicitação — só membros veem os grupos."
+            : "Qualquer um entra, escreve o nome e conversa. Sem login."}
         </p>
+        {accessAvailable && name.trim() !== "" && (
+          <button className="link-button" onClick={changeName}>
+            Entrar com outro nome
+          </button>
+        )}
       </header>
 
       {!supabaseConfigured && (
@@ -666,10 +965,158 @@ export default function App() {
         </div>
       )}
 
+      {supabaseConfigured && groupsAvailable && !accessAvailable && accessChecked && (
+        <div className="notice">
+          O controle de acesso ainda não está ativo — rode o arquivo{" "}
+          <code>access-setup.sql</code> no banco do Lovable Cloud para
+          ativar a entrada por solicitação.
+        </div>
+      )}
+
+      {showEntryScreen && (
+        <div className="access-card">
+          <h2>Entrar no chat</h2>
+          <p>
+            Este chat é por solicitação: escreva seu nome para ver os grupos
+            em que você já foi autorizado — ou pedir participação em um deles.
+          </p>
+          <div className="access-row">
+            <input
+              className="name-input"
+              type="text"
+              placeholder="Seu nome"
+              maxLength={60}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") enterWithName(name);
+              }}
+            />
+            <button onClick={() => enterWithName(name)}>Entrar</button>
+          </div>
+          {error && <p className="error">{error}</p>}
+        </div>
+      )}
+
+      {showRequestScreen && (
+        <div className="access-card">
+          <h2>Você ainda não tem acesso a nenhum grupo</h2>
+          <p>
+            Olá, <strong>{name.trim()}</strong>. Escolha o grupo e peça
+            participação — o Baldo (administrador) aprova ou não. Enquanto
+            isso, você não vê as mensagens nem os outros grupos.
+          </p>
+          <div className="access-row">
+            <select
+              className="group-select"
+              value={requestGroupId ?? ""}
+              onChange={(e) => setRequestGroupId(Number(e.target.value))}
+            >
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <button onClick={submitRequest} disabled={requestBusy}>
+              {requestBusy ? "Enviando..." : "Solicitar participação"}
+            </button>
+          </div>
+          {myRequests.length > 0 && (
+            <p className="access-note">
+              Solicitação enviada — aguardando aprovação do Baldo
+              {myRequests.length > 1 ? ` (${myRequests.length} pedidos)` : ""}.
+              Assim que ele aprovar, o grupo aparece aqui sozinho.
+            </p>
+          )}
+          {error && <p className="error">{error}</p>}
+        </div>
+      )}
+
+      {isAdmin && accessAvailable && (
+        <section className="admin-panel">
+          <h2>Administração — acesso</h2>
+          {pendingRequests.length === 0 ? (
+            <p className="access-note">Nenhuma solicitação pendente.</p>
+          ) : (
+            <ul className="admin-list">
+              {pendingRequests.map((r) => (
+                <li key={r.id}>
+                  <span>
+                    <strong>{r.name}</strong> pediu para entrar em{" "}
+                    <strong>
+                      {groups.find((g) => g.id === r.group_id)?.name ??
+                        "grupo"}
+                    </strong>{" "}
+                    <span className="muted">{formatTime(r.created_at)}</span>
+                  </span>
+                  <span className="admin-actions">
+                    <button
+                      onClick={() => approveRequest(r)}
+                      disabled={adminBusy}
+                    >
+                      Aprovar
+                    </button>
+                    <button
+                      className="cancel-button"
+                      onClick={() => rejectRequest(r)}
+                      disabled={adminBusy}
+                    >
+                      Rejeitar
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <h3>Membros por grupo</h3>
+          {groups.map((g) => {
+            const members = allMembers.filter((m) => m.group_id === g.id);
+            if (members.length === 0) return null;
+            return (
+              <div key={g.id} className="admin-group">
+                <strong>{g.name}</strong>
+                <ul className="admin-list">
+                  {members.map((m) => (
+                    <li key={m.id}>
+                      <span>
+                        {m.name}{" "}
+                        <span className="muted">
+                          {m.role === "owner"
+                            ? "· dono"
+                            : m.role === "admin"
+                              ? "· administrador"
+                              : ""}
+                        </span>
+                      </span>
+                      {m.name.toLowerCase() !== "baldo" && (
+                        <button
+                          className="cancel-button"
+                          onClick={() => removeMember(m)}
+                          disabled={adminBusy}
+                        >
+                          Remover
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+          {error && <p className="error">{error}</p>}
+        </section>
+      )}
+
+      {!accessChecked && supabaseConfigured && (
+        <p className="empty">Carregando...</p>
+      )}
+
+      {showChat && (
       <main className="chat-layout">
         <aside className="groups-sidebar">
           <h2>Grupos</h2>
-          {groups.map((g) => (
+          {visibleGroups().map((g) => (
             <button
               key={g.id}
               className={
@@ -686,7 +1133,7 @@ export default function App() {
 
         <div className="chat">
           <div className="groups-chips">
-            {groups.map((g) => (
+            {visibleGroups().map((g) => (
               <button
                 key={g.id}
                 className={
@@ -725,6 +1172,12 @@ export default function App() {
               placeholder="Seu nome"
               maxLength={60}
               value={name}
+              disabled={accessAvailable}
+              title={
+                accessAvailable
+                  ? "Seu nome é a sua identidade de acesso — para trocar, use “Entrar com outro nome” no topo."
+                  : undefined
+              }
               onChange={(e) => setName(e.target.value)}
             />
             <textarea
@@ -802,9 +1255,12 @@ export default function App() {
           </div>
         </div>
       </main>
+      )}
 
       <footer className="footer">
-        Chat aberto — não coloque senhas aqui.
+        {accessAvailable
+          ? "Acesso por solicitação — não coloque senhas aqui."
+          : "Chat aberto — não coloque senhas aqui."}
       </footer>
     </div>
   );
