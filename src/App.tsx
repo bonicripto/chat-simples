@@ -137,6 +137,11 @@ export default function App() {
   // mensagens sem ser membro. accessAvailable=false significa que o
   // access-setup.sql ainda não rodou — aí o chat fica aberto como antes.
   const [accessAvailable, setAccessAvailable] = useState(false);
+  // accessSetupMissing=true SÓ quando a consulta a group_members falha
+  // dizendo que a tabela não existe (sinal real de que o SQL não rodou).
+  // Antes era o !accessAvailable que acendia o aviso — mas ele também é
+  // false antes de qualquer nome ser digitado, e o aviso aparecia à toa.
+  const [accessSetupMissing, setAccessSetupMissing] = useState(false);
   const [accessChecked, setAccessChecked] = useState(false);
   const [myGroups, setMyGroups] = useState<Group[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -248,6 +253,7 @@ export default function App() {
       if (error.message.includes("group_members")) {
         // access-setup.sql ainda não aplicado: modo aberto.
         setAccessAvailableBoth(false);
+        setAccessSetupMissing(true);
         setAccessChecked(true);
         setMyGroups(groupsRef.current);
         myGroupsRef.current = groupsRef.current;
@@ -265,6 +271,7 @@ export default function App() {
       return;
     }
     setAccessAvailableBoth(true);
+    setAccessSetupMissing(false);
     const active = ((members ?? []) as GroupMember[]).filter(
       (m) => m.status === "active"
     );
@@ -953,7 +960,7 @@ export default function App() {
       {!supabaseConfigured && (
         <div className="notice">
           O banco ainda não foi configurado neste projeto. Rode o arquivo{" "}
-          <code>supabase-setup.sql</code> no banco do Lovable Cloud e
+          <code>supabase-setup.sql</code> no banco do projeto e
           publique de novo.
         </div>
       )}
@@ -961,14 +968,14 @@ export default function App() {
       {supabaseConfigured && !groupsAvailable && (
         <div className="notice">
           Mostrando só o grupo Geral — para ativar os grupos, rode o arquivo{" "}
-          <code>groups-setup.sql</code> no banco do Lovable Cloud.
+          <code>groups-setup.sql</code> no banco do projeto.
         </div>
       )}
 
-      {supabaseConfigured && groupsAvailable && !accessAvailable && accessChecked && (
+      {supabaseConfigured && groupsAvailable && accessSetupMissing && accessChecked && (
         <div className="notice">
           O controle de acesso ainda não está ativo — rode o arquivo{" "}
-          <code>access-setup.sql</code> no banco do Lovable Cloud para
+          <code>access-setup.sql</code> no banco do projeto para
           ativar a entrada por solicitação.
         </div>
       )}
