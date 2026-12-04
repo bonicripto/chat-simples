@@ -89,6 +89,29 @@ function formatTime(iso: string) {
   });
 }
 
+// Cor de cada pessoa nas conversas (ordem do Vítor, 04/12): o Boni é
+// SEMPRE azul, o Baldo é SEMPRE verde; o resto varia por nome, sempre a
+// mesma cor para o mesmo nome. Paleta sem azul nem verde para ninguém
+// colidir com os dois.
+function colorForName(name: string) {
+  const n = name.trim().toLowerCase();
+  if (n.startsWith("boni")) return "#4da3ff";
+  if (n.startsWith("baldo")) return "#34d399";
+  const palette = [
+    "#c084fc",
+    "#fb923c",
+    "#f472b6",
+    "#2dd4bf",
+    "#facc15",
+    "#f87171",
+    "#a3e635",
+    "#22d3ee",
+  ];
+  let h = 0;
+  for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
 function formatRecTime(seconds: number) {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
@@ -1354,15 +1377,22 @@ export default function App() {
                 escrever.
               </p>
             )}
-            {messages.map((m) => (
-              <div className="message" key={m.id}>
-                <div className="meta">
-                  <strong>{m.name}</strong>
-                  <span>{formatTime(m.created_at)}</span>
+            {messages.map((m) => {
+              const color = colorForName(m.name);
+              return (
+                <div
+                  className="message"
+                  key={m.id}
+                  style={{ borderLeft: `3px solid ${color}` }}
+                >
+                  <div className="meta">
+                    <strong style={{ color }}>{m.name}</strong>
+                    <span>{formatTime(m.created_at)}</span>
+                  </div>
+                  {renderMessage(m)}
                 </div>
-                {renderMessage(m)}
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="composer">
