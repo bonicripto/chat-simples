@@ -142,6 +142,12 @@ export default function App() {
   // Antes era o !accessAvailable que acendia o aviso — mas ele também é
   // false antes de qualquer nome ser digitado, e o aviso aparecia à toa.
   const [accessSetupMissing, setAccessSetupMissing] = useState(false);
+  // Nome só para entrar (login): a tela de entrada fica até o nome ser
+  // enviado pelo botão "Entrar" — digitar não pode sumir com ela antes
+  // da verificação, senão o chat abre em modo aberto e o campo de nome
+  // aparece de novo no compositor. Depois de logado, o nome fica salvo
+  // e nunca mais é pedido.
+  const [nameSubmitted, setNameSubmitted] = useState(false);
   const [accessChecked, setAccessChecked] = useState(false);
   const [myGroups, setMyGroups] = useState<Group[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -419,6 +425,7 @@ export default function App() {
     }
     localStorage.setItem("chat-simples-nome", trimmed);
     setName(trimmed);
+    setNameSubmitted(true);
     setError("");
     void checkAccess(trimmed);
   }
@@ -426,6 +433,7 @@ export default function App() {
   function changeName() {
     localStorage.removeItem("chat-simples-nome");
     setName("");
+    setNameSubmitted(false);
     setMyGroups([]);
     myGroupsRef.current = [];
     setMyRequests([]);
@@ -668,7 +676,9 @@ export default function App() {
     const trimmedName = name.trim();
     const trimmedText = text.trim();
     if (!trimmedName) {
-      setError("Escreva seu nome antes de enviar.");
+      // Sem nome não há como enviar — volta para a tela de entrada
+      // (o nome só se pede lá, nunca no compositor).
+      changeName();
       return;
     }
     if (!trimmedText) {
@@ -697,7 +707,8 @@ export default function App() {
 
   async function sendFile(file: File) {
     if (!name.trim()) {
-      setError("Escreva seu nome antes de enviar o arquivo.");
+      // Sem nome não há como enviar — volta para a tela de entrada.
+      changeName();
       return;
     }
     if (!supabase) {
@@ -825,6 +836,11 @@ export default function App() {
   }
 
   async function sendAudio() {
+    if (!name.trim()) {
+      // Sem nome não há como enviar — volta para a tela de entrada.
+      changeName();
+      return;
+    }
     const blob = new Blob(chunksRef.current, { type: "audio/webm" });
     chunksRef.current = [];
     if (blob.size === 0) {
@@ -928,7 +944,7 @@ export default function App() {
   }
 
   const showEntryScreen =
-    supabaseConfigured && accessChecked && !name.trim();
+    supabaseConfigured && accessChecked && !nameSubmitted && !accessAvailable;
   const showRequestScreen =
     supabaseConfigured &&
     accessChecked &&
@@ -1173,20 +1189,6 @@ export default function App() {
           </div>
 
           <div className="composer">
-            <input
-              className="name-input"
-              type="text"
-              placeholder="Seu nome"
-              maxLength={60}
-              value={name}
-              disabled={accessAvailable}
-              title={
-                accessAvailable
-                  ? "Seu nome é a sua identidade de acesso — para trocar, use “Entrar com outro nome” no topo."
-                  : undefined
-              }
-              onChange={(e) => setName(e.target.value)}
-            />
             <textarea
               className="text-input"
               placeholder="Escreva sua mensagem..."
