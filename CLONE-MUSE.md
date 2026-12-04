@@ -7,9 +7,11 @@ backend é um projeto Supabase externo.
 
 ## O que esta branch acrescenta sobre a main
 
-- `.github/workflows/deploy-pages.yml` — deploy manual para o GitHub Pages
+- `docs/deploy-pages.yml` — workflow de deploy manual para o GitHub Pages
   (workflow_dispatch; o build usa os secrets `VITE_SUPABASE_URL` e
-  `VITE_SUPABASE_PUBLISHABLE_KEY`).
+  `VITE_SUPABASE_PUBLISHABLE_KEY`). Para ativar: mover este arquivo para
+  `.github/workflows/deploy-pages.yml` pela interface web do GitHub (o
+  token de CLI não tem o scope `workflow` e o push direto é recusado).
 - `bonibrain-seed.sql` — os 5 SQLs originais, na ordem certa, mais os
   grupos 5 (Teste Reunião) e 6 (Ensino de Narração). Idempotente.
 
