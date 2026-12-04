@@ -101,6 +101,12 @@ function formatFileSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function roleLabel(role: string) {
+  if (role === "owner") return "dono";
+  if (role === "admin") return "administrador";
+  return "membro";
+}
+
 function isAllowedFile(file: File) {
   const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
   return ALLOWED_EXTENSIONS.has(ext);
@@ -157,6 +163,11 @@ export default function App() {
   const [requestGroupId, setRequestGroupId] = useState<number | null>(null);
   const [requestBusy, setRequestBusy] = useState(false);
   const [adminBusy, setAdminBusy] = useState(false);
+  // Painel de admin (ordem do Vítor 04/12 ~15:25): fechado por padrão, abre
+  // como overlay — nunca empurra o chat para baixo. Centrado em membro (CRM),
+  // não mais por grupo.
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [expandedMember, setExpandedMember] = useState<string | null>(null);
   const [unread, setUnread] = useState<Record<string, number>>({});
   const [name, setName] = useState(
     () => localStorage.getItem("chat-simples-nome") || ""
@@ -185,6 +196,16 @@ export default function App() {
   useEffect(() => {
     nameRef.current = name;
   }, [name]);
+
+  // Fecha o painel de admin com Escape.
+  useEffect(() => {
+    if (!adminOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAdminOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [adminOpen]);
 
   function setAccessAvailableBoth(value: boolean) {
     accessAvailableRef.current = value;
@@ -418,6 +439,36 @@ export default function App() {
     void loadAdminData();
   }
 
+  // Adiciona um nome a um grupo preservando o papel que ele já tem em outros
+  // grupos (dono/administrador não viram membro comum). O insert por chave
+  // anônima funciona: a política group_members_insert_all é aberta (ver o
+  // seed) — é o mesmo caminho que o approveRequest já usa.
+  function roleForName(memberName: string): string {
+    const rows = allMembers.filter(
+      (m) => m.name.toLowerCase() === memberName.toLowerCase()
+    );
+    if (rows.some((m) => m.role === "owner")) return "owner";
+    if (rows.some((m) => m.role === "admin")) return "admin";
+    return "member";
+  }
+
+  async function addMemberToGroup(memberName: string, groupId: number) {
+    if (!supabase) return;
+    setAdminBusy(true);
+    const { error } = await supabase.from("group_members").insert({
+      group_id: groupId,
+      name: memberName,
+      role: roleForName(memberName),
+      status: "active",
+    });
+    setAdminBusy(false);
+    if (error && error.code !== "23505") {
+      setError("Não consegui adicionar: " + error.message);
+      return;
+    }
+    void loadAdminData();
+  }
+
   function enterWithName(entryName: string) {
     const trimmed = entryName.trim();
     if (!trimmed) {
@@ -441,6 +492,8 @@ export default function App() {
     setIsAdmin(false);
     setPendingRequests([]);
     setAllMembers([]);
+    setAdminOpen(false);
+    setExpandedMember(null);
     setMessages([]);
     setActiveGroup(null);
     activeGroupRef.current = null;
@@ -962,6 +1015,35 @@ export default function App() {
     accessChecked &&
     (accessSetupMissing || (accessAvailable && myGroups.length > 0));
 
+  // CRM de membros: um cartão por nome (deduplicado — o mesmo nome aparece
+  // em vários grupos), com o papel mais alto que ele tem em qualquer grupo
+  // (dono > administrador > membro).
+  const memberCards: { name: string; role: string; rows: GroupMember[] }[] =
+    (() => {
+      const byName = new Map<
+        string,
+        { name: string; role: string; rows: GroupMember[] }
+      >();
+      for (const m of allMembers) {
+        const key = m.name.toLowerCase();
+        const existing = byName.get(key);
+        if (existing) {
+          existing.rows.push(m);
+          if (
+            m.role === "owner" ||
+            (m.role === "admin" && existing.role !== "owner")
+          ) {
+            existing.role = m.role;
+          }
+        } else {
+          byName.set(key, { name: m.name, role: m.role, rows: [m] });
+        }
+      }
+      return [...byName.values()].sort((a, b) =>
+        a.name.localeCompare(b.name, "pt-BR")
+      );
+    })();
+
   return (
     <div className="page">
       <header className="header">
@@ -974,10 +1056,31 @@ export default function App() {
               ? "Qualquer um entra, escreve o nome e conversa. Sem login."
               : "Entre com seu nome para ver seus grupos."}
         </p>
-        {accessAvailable && name.trim() !== "" && (
-          <button className="link-button" onClick={changeName}>
-            Entrar com outro nome
-          </button>
+        {((accessAvailable && name.trim() !== "") ||
+          (isAdmin && accessAvailable)) && (
+          <div className="header-row">
+            {accessAvailable && name.trim() !== "" && (
+              <button className="link-button" onClick={changeName}>
+                Entrar com outro nome
+              </button>
+            )}
+            {isAdmin && accessAvailable && (
+              <button
+                className="admin-button"
+                onClick={() => {
+                  void loadAdminData();
+                  setAdminOpen(true);
+                }}
+              >
+                Administração
+                {pendingRequests.length > 0 && (
+                  <span className="admin-count">
+                    {pendingRequests.length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
         )}
       </header>
 
@@ -1064,79 +1167,145 @@ export default function App() {
         </div>
       )}
 
-      {isAdmin && accessAvailable && (
-        <section className="admin-panel">
-          <h2>Administração — acesso</h2>
-          {pendingRequests.length === 0 ? (
-            <p className="access-note">Nenhuma solicitação pendente.</p>
-          ) : (
-            <ul className="admin-list">
-              {pendingRequests.map((r) => (
-                <li key={r.id}>
-                  <span>
-                    <strong>{r.name}</strong> pediu para entrar em{" "}
-                    <strong>
-                      {groups.find((g) => g.id === r.group_id)?.name ??
-                        "grupo"}
-                    </strong>{" "}
-                    <span className="muted">{formatTime(r.created_at)}</span>
-                  </span>
-                  <span className="admin-actions">
-                    <button
-                      onClick={() => approveRequest(r)}
-                      disabled={adminBusy}
-                    >
-                      Aprovar
-                    </button>
-                    <button
-                      className="cancel-button"
-                      onClick={() => rejectRequest(r)}
-                      disabled={adminBusy}
-                    >
-                      Rejeitar
-                    </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <h3>Membros por grupo</h3>
-          {groups.map((g) => {
-            const members = allMembers.filter((m) => m.group_id === g.id);
-            if (members.length === 0) return null;
-            return (
-              <div key={g.id} className="admin-group">
-                <strong>{g.name}</strong>
-                <ul className="admin-list">
-                  {members.map((m) => (
-                    <li key={m.id}>
-                      <span>
-                        {m.name}{" "}
-                        <span className="muted">
-                          {m.role === "owner"
-                            ? "· dono"
-                            : m.role === "admin"
-                              ? "· administrador"
-                              : ""}
+      {isAdmin && accessAvailable && adminOpen && (
+        <div className="admin-overlay" onClick={() => setAdminOpen(false)}>
+          <aside
+            className="admin-drawer"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="Administração"
+          >
+            <div className="admin-drawer-header">
+              <h2>Administração</h2>
+              <button
+                className="admin-close"
+                onClick={() => setAdminOpen(false)}
+                aria-label="Fechar"
+              >
+                ✕
+              </button>
+            </div>
+
+            <h3>Solicitações pendentes</h3>
+            {pendingRequests.length === 0 ? (
+              <p className="access-note">Nenhuma solicitação pendente.</p>
+            ) : (
+              <ul className="admin-list">
+                {pendingRequests.map((r) => (
+                  <li key={r.id}>
+                    <span>
+                      <strong>{r.name}</strong> pediu para entrar em{" "}
+                      <strong>
+                        {groups.find((g) => g.id === r.group_id)?.name ??
+                          "grupo"}
+                      </strong>{" "}
+                      <span className="muted">{formatTime(r.created_at)}</span>
+                    </span>
+                    <span className="admin-actions">
+                      <button
+                        onClick={() => approveRequest(r)}
+                        disabled={adminBusy}
+                      >
+                        Aprovar
+                      </button>
+                      <button
+                        className="cancel-button"
+                        onClick={() => rejectRequest(r)}
+                        disabled={adminBusy}
+                      >
+                        Rejeitar
+                      </button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <h3>Membros</h3>
+            {memberCards.length === 0 ? (
+              <p className="access-note">Nenhum membro ainda.</p>
+            ) : (
+              <ul className="admin-list">
+                {memberCards.map((card) => {
+                  const key = card.name.toLowerCase();
+                  const expanded = expandedMember === key;
+                  const inIds = new Set(card.rows.map((r) => r.group_id));
+                  const outGroups = groups.filter((g) => !inIds.has(g.id));
+                  return (
+                    <li key={key} className="admin-member-item">
+                      <button
+                        className="admin-member"
+                        onClick={() =>
+                          setExpandedMember(expanded ? null : key)
+                        }
+                      >
+                        <span>
+                          <strong>{card.name}</strong>{" "}
+                          <span className={`role-badge role-${card.role}`}>
+                            {roleLabel(card.role)}
+                          </span>
                         </span>
-                      </span>
-                      {m.name.toLowerCase() !== "baldo" && (
-                        <button
-                          className="cancel-button"
-                          onClick={() => removeMember(m)}
-                          disabled={adminBusy}
-                        >
-                          Remover
-                        </button>
+                        <span className="muted">
+                          {card.rows.length}{" "}
+                          {card.rows.length === 1 ? "grupo" : "grupos"}{" "}
+                          {expanded ? "▲" : "▼"}
+                        </span>
+                      </button>
+                      {expanded && (
+                        <div className="admin-member-detail">
+                          <p className="admin-detail-label">Está em:</p>
+                          <ul className="admin-list">
+                            {card.rows.map((row) => (
+                              <li key={row.id}>
+                                <span>
+                                  {groups.find((g) => g.id === row.group_id)
+                                    ?.name ?? "grupo"}
+                                </span>
+                                {card.name.toLowerCase() !== "baldo" && (
+                                  <button
+                                    className="cancel-button mini-button"
+                                    onClick={() => removeMember(row)}
+                                    disabled={adminBusy}
+                                  >
+                                    Remover
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                          {outGroups.length > 0 && (
+                            <>
+                              <p className="admin-detail-label">
+                                Adicionar a:
+                              </p>
+                              <ul className="admin-list">
+                                {outGroups.map((g) => (
+                                  <li key={g.id}>
+                                    <span>{g.name}</span>
+                                    <button
+                                      className="mini-button"
+                                      onClick={() =>
+                                        addMemberToGroup(card.name, g.id)
+                                      }
+                                      disabled={adminBusy}
+                                    >
+                                      Adicionar
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            </>
+                          )}
+                        </div>
                       )}
                     </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-          {error && <p className="error">{error}</p>}
-        </section>
+                  );
+                })}
+              </ul>
+            )}
+            {error && <p className="error">{error}</p>}
+          </aside>
+        </div>
       )}
 
       {!accessChecked && supabaseConfigured && (
