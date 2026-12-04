@@ -951,10 +951,15 @@ export default function App() {
     accessAvailable &&
     name.trim() !== "" &&
     myGroups.length === 0;
+  // O chat só aparece depois do login (ou no modo aberto de antes do
+  // access-setup.sql, quando accessSetupMissing=true). Antes, o chat
+  // aparecia junto com a tela de entrada — grupos, mensagens e compositor
+  // visíveis sem entrar — e parecia bugado: a caixa de nome sumia do nada
+  // e o nome ficava pedindo de novo na hora de mandar a mensagem.
   const showChat =
     supabaseConfigured &&
     accessChecked &&
-    (!accessAvailable || myGroups.length > 0);
+    (accessSetupMissing || (accessAvailable && myGroups.length > 0));
 
   return (
     <div className="page">
@@ -964,7 +969,9 @@ export default function App() {
           {activeGroup ? activeGroup.name : "Geral"} ·{" "}
           {accessAvailable
             ? "Acesso por solicitação — só membros veem os grupos."
-            : "Qualquer um entra, escreve o nome e conversa. Sem login."}
+            : accessSetupMissing
+              ? "Qualquer um entra, escreve o nome e conversa. Sem login."
+              : "Entre com seu nome para ver seus grupos."}
         </p>
         {accessAvailable && name.trim() !== "" && (
           <button className="link-button" onClick={changeName}>
@@ -1269,7 +1276,9 @@ export default function App() {
       <footer className="footer">
         {accessAvailable
           ? "Acesso por solicitação — não coloque senhas aqui."
-          : "Chat aberto — não coloque senhas aqui."}
+          : accessSetupMissing
+            ? "Chat aberto — não coloque senhas aqui."
+            : "Entre com seu nome para ver seus grupos."}
       </footer>
     </div>
   );
