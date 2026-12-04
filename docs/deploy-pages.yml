@@ -1,0 +1,48 @@
+name: Deploy Bonibrain clone to GitHub Pages
+
+# Deploy manual (workflow_dispatch) de propósito: o site só deve ir ao ar
+# depois que o projeto Supabase externo existir e os 2 secrets abaixo
+# estiverem configurados. Um deploy automático sem backend publicaria
+# um app que não conecta em nada.
+# Depois do primeiro deploy manual com sucesso, pode-se trocar o gatilho
+# para push na branch bonibrain-clone.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
