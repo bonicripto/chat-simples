@@ -284,7 +284,8 @@ export default function App() {
     const mine = groupsRef.current.filter((g) =>
       active.some((m) => m.group_id === g.id)
     );
-    const admin = active.some((m) => m.role === "admin");
+    // Dono também administra: Vítor (owner) vê o painel como o Baldo (admin).
+    const admin = active.some((m) => m.role === "admin" || m.role === "owner");
     setMyGroups(mine);
     myGroupsRef.current = mine;
     setIsAdmin(admin);
