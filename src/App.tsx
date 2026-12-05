@@ -5,6 +5,11 @@ const MAX_LEN = 20000;
 const AUDIO_PREFIX = "AUDIO:";
 const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
 
+// Carregamento do chat (ordem do Vítor 05/12 ~10:44): o banco guarda TODAS
+// as mensagens, mas o site abre cada grupo só com as últimas 30; o
+// histórico completo só carrega quando o usuário pede no botão.
+const HISTORY_LIMIT = 30;
+
 // Extensões aceitas: imagens, PDF, documentos, áudio, vídeo e zip.
 const FILE_ACCEPT =
   "image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.md,.rtf,.odt,.ods,.odp,audio/*,video/*,.zip,.rar,.7z";
@@ -158,8 +163,58 @@ async function downloadFile(url: string, fileName: string) {
   }
 }
 
+// Texto de mensagem com corte em 10 linhas (ordem do Vítor 05/12 ~10:45):
+// mostra "Ver mais" só quando o texto passa de 10 linhas; "Ver menos"
+// recolhe. A medição usa o tamanho real renderizado (scrollHeight vs
+// clientHeight), não contagem de caracteres. Componente em nível de
+// módulo — nunca dentro do App, para não remontar a cada render.
+function MessageText({
+  id,
+  content,
+  expanded,
+  onToggle,
+}: {
+  id: number;
+  content: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const textRef = useRef<HTMLParagraphElement>(null);
+  const [isLong, setIsLong] = useState(false);
+  useEffect(() => {
+    if (expanded) return;
+    const el = textRef.current;
+    if (el) setIsLong(el.scrollHeight > el.clientHeight + 2);
+  }, [content, expanded]);
+  return (
+    <>
+      <p
+        ref={textRef}
+        className={expanded ? "message-text" : "message-text clamped"}
+      >
+        {content}
+      </p>
+      {isLong && (
+        <button className="see-more" onClick={onToggle}>
+          {expanded ? "Ver menos" : "Ver mais"}
+        </button>
+      )}
+    </>
+  );
+}
+
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
+  // Histórico completo já carregado neste grupo? O ref é a fonte da
+  // verdade dentro de load() — o intervalo de 3 s capturou a closure da
+  // 1ª renderização e não enxerga o state novo.
+  const [historyFull, setHistoryFull] = useState(false);
+  const historyFullRef = useRef(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  // Mensagens expandidas pelo "Ver mais" (por id).
+  const [expandedMessages, setExpandedMessages] = useState<
+    ReadonlySet<number>
+  >(new Set());
   const [groups, setGroups] = useState<Group[]>([GERAL_FALLBACK]);
   const [activeGroup, setActiveGroup] = useState<Group | null>(null);
   const [groupsAvailable, setGroupsAvailable] = useState(true);
@@ -520,6 +575,8 @@ export default function App() {
     setAdminOpen(false);
     setExpandedMember(null);
     setMessages([]);
+    historyFullRef.current = false;
+    setHistoryFull(false);
     setActiveGroup(null);
     activeGroupRef.current = null;
     setAccessChecked(true);
@@ -533,21 +590,25 @@ export default function App() {
 
   async function fetchMessages(
     columns: string,
-    groupId: number | null
+    groupId: number | null,
+    limit: number | null
   ): Promise<{
     data: Message[] | null;
     error: { message: string } | null;
   }> {
-    let query = supabase!
-      .from("messages")
-      .select(columns)
-      .order("created_at", { ascending: true });
+    let query = supabase!.from("messages").select(columns);
+    if (limit != null) {
+      // Últimas N: busca de trás pra frente e inverte na volta, para a
+      // ordem na tela continuar a antiga em cima / nova embaixo.
+      query = query.order("created_at", { ascending: false }).limit(limit);
+    } else {
+      query = query.order("created_at", { ascending: true });
+    }
     if (groupId != null) query = query.eq("group_id", groupId);
     const res = await query;
-    return {
-      data: (res.data ?? null) as unknown as Message[] | null,
-      error: res.error,
-    };
+    let data = (res.data ?? null) as unknown as Message[] | null;
+    if (data && limit != null) data = [...data].reverse();
+    return { data, error: res.error };
   }
 
   async function load() {
@@ -558,17 +619,18 @@ export default function App() {
     const group = activeGroupRef.current;
     const groupId =
       groupsAvailableRef.current && group && group.id > 0 ? group.id : null;
-    let res = await fetchMessages(FULL_COLUMNS, groupId);
+    const limit = historyFullRef.current ? null : HISTORY_LIMIT;
+    let res = await fetchMessages(FULL_COLUMNS, groupId, limit);
     if (res.error && res.error.message.includes("group_id")) {
       // Reserva: a coluna group_id não existe (groups-setup.sql ainda não
       // rodou) — carrega tudo como Geral, sem filtro.
       setGroupsAvailableBoth(false);
-      res = await fetchMessages(FILE_COLUMNS, null);
+      res = await fetchMessages(FILE_COLUMNS, null, limit);
     }
     if (res.error && res.error.message.includes("file_")) {
       // Reserva: se o files-setup.sql ainda não rodou, as colunas de anexo
       // não existem — carrega só as colunas antigas para o chat não parar.
-      const fallback = await fetchMessages(LEGACY_COLUMNS, null);
+      const fallback = await fetchMessages(LEGACY_COLUMNS, null, limit);
       if (!fallback.error) {
         setMessages(
           (fallback.data ?? []).map((m) => ({
@@ -587,15 +649,31 @@ export default function App() {
       setError("Não consegui carregar as mensagens: " + res.error.message);
       return;
     }
-    // Sem limite (ordem do Vítor 28/11 22:08): carrega TODAS as mensagens
-    // do grupo. Antes tinha .limit(500) com asc — mostrava só as 500 mais
-    // antigas e nada novo aparecia na tela depois de 500 msgs.
+    // Ordem do Vítor 05/12 ~10:44 (substitui a de 28/11, "sem limite"): o
+    // site abre só com as últimas 30; o histórico completo só vem quando
+    // o usuário pede no botão "Ver histórico completo". O banco continua
+    // guardando todas as mensagens — nada é apagado.
     setMessages(
       (res.data ?? []).map((m) => ({
         ...m,
         group_id: (m as Message).group_id ?? null,
       }))
     );
+  }
+
+  // Botão "Ver histórico completo": carrega TODAS as mensagens do grupo
+  // e volta para o topo da lista, para ler desde a primeira.
+  async function loadFullHistory() {
+    if (loadingHistory || historyFullRef.current) return;
+    setLoadingHistory(true);
+    historyFullRef.current = true;
+    setHistoryFull(true);
+    await load();
+    setLoadingHistory(false);
+    requestAnimationFrame(() => {
+      const el = listRef.current;
+      if (el) el.scrollTop = 0;
+    });
   }
 
   // Conta as mensagens não lidas de cada grupo (desde a última visualização).
@@ -635,6 +713,8 @@ export default function App() {
     setActiveGroup(g);
     markSeen(g.slug);
     setUnread((prev) => ({ ...prev, [g.slug]: 0 }));
+    historyFullRef.current = false;
+    setHistoryFull(false);
     load();
   }
 
@@ -971,12 +1051,28 @@ export default function App() {
     load();
   }
 
+  function toggleExpand(id: number) {
+    setExpandedMessages((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   function renderMessage(m: Message) {
     if (m.file_url) {
       const isImage = m.file_type?.startsWith("image/") ?? false;
       return (
         <div className="file-attachment">
-          {m.content !== m.file_name && <p>{m.content}</p>}
+          {m.content !== m.file_name && (
+            <MessageText
+              id={m.id}
+              content={m.content}
+              expanded={expandedMessages.has(m.id)}
+              onToggle={() => toggleExpand(m.id)}
+            />
+          )}
           {isImage && (
             <a href={m.file_url} target="_blank" rel="noopener noreferrer">
               <img
@@ -1028,7 +1124,14 @@ export default function App() {
         </div>
       );
     }
-    return <p>{m.content}</p>;
+    return (
+      <MessageText
+        id={m.id}
+        content={m.content}
+        expanded={expandedMessages.has(m.id)}
+        onToggle={() => toggleExpand(m.id)}
+      />
+    );
   }
 
   function groupBadge(slug: string) {
@@ -1410,6 +1513,17 @@ export default function App() {
                 Nenhuma mensagem ainda neste grupo. Seja a primeira pessoa a
                 escrever.
               </p>
+            )}
+            {!historyFull && messages.length >= HISTORY_LIMIT && (
+              <button
+                className="history-button"
+                onClick={() => void loadFullHistory()}
+                disabled={loadingHistory}
+              >
+                {loadingHistory
+                  ? "Carregando histórico..."
+                  : "Ver histórico completo"}
+              </button>
             )}
             {messages.map((m) => {
               const color = colorForName(m.name);

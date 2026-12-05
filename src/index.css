@@ -207,6 +207,43 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* Texto longo: no máximo 10 linhas + "Ver mais" (ordem do Vítor 05/12 ~10:45). */
+.message-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 10;
+  line-clamp: 10;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.see-more {
+  background: none;
+  border: none;
+  color: #4da3ff;
+  font-size: 13px;
+  padding: 2px 0 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* Botão no topo da lista para carregar o histórico completo do grupo
+   (ordem do Vítor 05/12 ~10:44). */
+.history-button {
+  align-self: center;
+  background: #232c36;
+  border: 1px solid #2a333d;
+  color: #e6e6e6;
+  border-radius: 999px;
+  padding: 6px 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.history-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .composer {
   display: flex;
   flex-direction: column;
