@@ -1410,7 +1410,12 @@ export default function App() {
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send();
+                // Enter envia; Shift+Enter quebra a linha (ordem do Vítor
+                // 04/12 ~23:41 — vale em todos os grupos, é o mesmo campo).
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
               }}
             />
             <div className="composer-row">
