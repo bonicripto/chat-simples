@@ -204,6 +204,11 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  // Grudado no fim: abre direto na última mensagem e acompanha as novas.
+  // Quando o usuário sobe para ler o histórico, solta — e só volta a
+  // grudar quando ele desce até o fim. A ordem NÃO muda: a nova continua
+  // embaixo, a antiga em cima (ordem do Vítor 04/12 ~23:42).
+  const stickRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -734,9 +739,21 @@ export default function App() {
     };
   }, [groupsAvailable, groups]);
 
-  useEffect(() => {
+  function scrollToBottom() {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  // Ao trocar de grupo, volta a abrir grudado na última mensagem.
+  useEffect(() => {
+    stickRef.current = true;
+  }, [activeGroup]);
+
+  useEffect(() => {
+    if (!stickRef.current) return;
+    // Espera o layout assentar (imagens/fontes) antes de descer.
+    const raf = requestAnimationFrame(scrollToBottom);
+    return () => cancelAnimationFrame(raf);
   }, [messages]);
 
   useEffect(() => {
@@ -966,6 +983,9 @@ export default function App() {
                 className="file-preview"
                 src={m.file_url}
                 alt={m.file_name ?? "imagem anexada"}
+                onLoad={() => {
+                  if (stickRef.current) scrollToBottom();
+                }}
               />
             </a>
           )}
@@ -1376,7 +1396,15 @@ export default function App() {
             ))}
           </div>
 
-          <div className="messages" ref={listRef}>
+          <div
+            className="messages"
+            ref={listRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              stickRef.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+            }}
+          >
             {messages.length === 0 && (
               <p className="empty">
                 Nenhuma mensagem ainda neste grupo. Seja a primeira pessoa a

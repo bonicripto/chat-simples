@@ -12,7 +12,11 @@ body {
 .page {
   max-width: 980px;
   margin: 0 auto;
-  min-height: 100vh;
+  /* Altura travada na janela (era min-height: 100vh e a página crescia com
+     a conversa — a lista nunca rolava por dentro e o chat abria no início).
+     Com a altura travada, .messages rola por dentro e abre na última. */
+  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   padding: 16px;
