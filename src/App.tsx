@@ -181,11 +181,12 @@ export default function App() {
   const [accessChecked, setAccessChecked] = useState(false);
   const [myGroups, setMyGroups] = useState<Group[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [myRequests, setMyRequests] = useState<GroupRequest[]>([]);
   const [pendingRequests, setPendingRequests] = useState<GroupRequest[]>([]);
   const [allMembers, setAllMembers] = useState<GroupMember[]>([]);
-  const [requestGroupId, setRequestGroupId] = useState<number | null>(null);
-  const [requestBusy, setRequestBusy] = useState(false);
+  // Grupo escolhido por tentativa na hora de liberar (painel do admin).
+  const [approveGroupIds, setApproveGroupIds] = useState<
+    Record<number, number>
+  >({});
   const [adminBusy, setAdminBusy] = useState(false);
   // Painel de admin (ordem do Vítor 04/12 ~15:25): fechado por padrão, abre
   // como overlay — nunca empurra o chat para baixo. Centrado em membro (CRM),
@@ -207,6 +208,8 @@ export default function App() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  // Tentativas de entrada já registradas nesta sessão (uma por nome).
+  const attemptLoggedRef = useRef<Set<string>>(new Set());
   const timerRef = useRef<number | null>(null);
   // Espelhos em ref para os callbacks do realtime e do polling não ficarem
   // presos a valores antigos do estado.
@@ -266,7 +269,6 @@ export default function App() {
     setGroupsAvailableBoth(true);
     groupsRef.current = data;
     setGroups(data);
-    if (requestGroupId == null) setRequestGroupId(data[0].id);
     // Grupos nunca visitados começam como "vistos agora": o badge só conta
     // o que chegar depois da primeira visita.
     for (const g of data) {
@@ -284,7 +286,7 @@ export default function App() {
   }
 
   // Modelo de acesso: verifica em quais grupos o nome digitado é membro e
-  // ajusta a tela (chat com os grupos dele, ou só a tela de solicitação).
+  // ajusta a tela (chat com os grupos dele, ou só a tela de sem acesso).
   // Quando o access-setup.sql ainda não rodou (tabela group_members não
   // existe), o chat continua ABERTO como antes — nada quebra.
   async function checkAccess(typedName: string, silent = false) {
@@ -335,16 +337,10 @@ export default function App() {
     myGroupsRef.current = mine;
     setIsAdmin(admin);
     setAccessChecked(true);
-    // Solicitações pendentes deste nome (para a tela de solicitação).
-    const { data: reqs } = await supabase
-      .from("group_requests")
-      .select("id, group_id, name, status, created_at")
-      .ilike("name", trimmed)
-      .eq("status", "pending")
-      .order("created_at", { ascending: true });
-    setMyRequests(((reqs ?? []) as unknown as GroupRequest[]) ?? []);
     if (mine.length === 0) {
-      // Sem acesso a nenhum grupo: só a tela de solicitação.
+      // Sem acesso a nenhum grupo: só a tela de sem acesso — e registra a
+      // tentativa para o Baldo (ou o Vítor, ou o Bonellin) ver e liberar.
+      void logAttempt(trimmed);
       setMessages([]);
       activeGroupRef.current = null;
       setActiveGroup(null);
@@ -364,7 +360,7 @@ export default function App() {
     if (admin) void loadAdminData();
   }
 
-  // Painel do administrador (Baldo): solicitações pendentes + membros.
+  // Painel do administrador: tentativas de entrada + membros. Só dono/admin vê.
   async function loadAdminData() {
     if (!supabase) return;
     const { data: reqs } = await supabase
@@ -381,36 +377,36 @@ export default function App() {
     setAllMembers(((members ?? []) as unknown as GroupMember[]) ?? []);
   }
 
-  async function submitRequest() {
-    const trimmed = name.trim();
-    if (!trimmed || requestGroupId == null || !supabase) return;
-    setRequestBusy(true);
-    setError("");
-    const { error } = await supabase
-      .from("group_requests")
-      .insert({ group_id: requestGroupId, name: trimmed, status: "pending" });
-    setRequestBusy(false);
-    if (error) {
-      // Já existe pedido pendente (índice único) — só atualiza o estado.
-      if (error.code === "23505") {
-        await checkAccess(trimmed);
-        return;
-      }
-      setError("Não consegui enviar a solicitação: " + error.message);
-      return;
-    }
-    await checkAccess(trimmed);
+  // Tentativa de entrada SEM acesso (ordem do Vítor 04/12 ~23:26): NÃO
+  // existe tela de solicitação — ninguém pede para entrar em grupo nenhum.
+  // Quem tenta sem estar autorizado só vê que não tem acesso; o nome fica
+  // registrado em group_requests para o Baldo (ou o Vítor, ou o Bonellin)
+  // ver no painel e liberar no grupo que quiser. Registra uma vez por nome
+  // por sessão; duplicata (23505) é ignorada em silêncio.
+  async function logAttempt(attemptName: string) {
+    if (!supabase) return;
+    const key = attemptName.trim().toLowerCase();
+    if (!key || attemptLoggedRef.current.has(key)) return;
+    attemptLoggedRef.current.add(key);
+    await supabase.from("group_requests").insert({
+      group_id: 1, // Geral — só um marcador; o grupo liberado é escolhido no painel.
+      name: attemptName.trim(),
+      status: "pending",
+    });
   }
 
-  async function approveRequest(req: GroupRequest) {
+  // Liberar entrada (ordem do Vítor 04/12 ~23:26): só Boni (Vítor), Baldo e
+  // Bonellin — Beto e Goda não. O painel só aparece para dono/admin, e o
+  // papel do nome é preservado (dono não vira membro comum).
+  async function approveRequest(req: GroupRequest, groupId: number) {
     if (!supabase) return;
     setAdminBusy(true);
     const { error: memberError } = await supabase
       .from("group_members")
       .insert({
-        group_id: req.group_id,
+        group_id: groupId,
         name: req.name,
-        role: "member",
+        role: roleForName(req.name),
         status: "active",
       });
     // 23505 = o nome já era membro (ex.: aprovar de novo) — segue mesmo assim.
@@ -426,7 +422,8 @@ export default function App() {
     setAdminBusy(false);
     if (error) {
       setError(
-        "Aprovado no grupo, mas não consegui marcar o pedido: " + error.message
+        "Liberado no grupo, mas não consegui marcar a tentativa: " +
+        error.message
       );
       return;
     }
@@ -512,7 +509,6 @@ export default function App() {
     setNameSubmitted(false);
     setMyGroups([]);
     myGroupsRef.current = [];
-    setMyRequests([]);
     setIsAdmin(false);
     setPendingRequests([]);
     setAllMembers([]);
@@ -551,7 +547,7 @@ export default function App() {
 
   async function load() {
     if (!supabase) return;
-    // Modelo de acesso: sem grupo ativo (tela de solicitação), não carrega
+    // Modelo de acesso: sem grupo ativo (tela de sem acesso), não carrega
     // mensagem nenhuma — nem em memória.
     if (accessAvailableRef.current && !activeGroupRef.current) return;
     const group = activeGroupRef.current;
@@ -663,8 +659,8 @@ export default function App() {
   useEffect(() => {
     void loadGroups();
     // Reserva: atualiza a lista e os badges a cada 3 segundos mesmo sem realtime.
-    // A re-verificação silenciosa do acesso faz a aprovação aparecer sozinha:
-    // quem pediu e foi aprovado entra no grupo sem recarregar a página.
+    // A re-verificação silenciosa do acesso faz a liberação aparecer sozinha:
+    // quem tentou e foi liberado entra no grupo sem recarregar a página.
     const timer = window.setInterval(() => {
       load();
       void refreshUnread();
@@ -1023,7 +1019,7 @@ export default function App() {
 
   const showEntryScreen =
     supabaseConfigured && accessChecked && !nameSubmitted && !accessAvailable;
-  const showRequestScreen =
+  const showBlockedScreen =
     supabaseConfigured &&
     accessChecked &&
     accessAvailable &&
@@ -1075,7 +1071,7 @@ export default function App() {
         <p>
           {activeGroup ? activeGroup.name : "Geral"} ·{" "}
           {accessAvailable
-            ? "Acesso por solicitação — só membros veem os grupos."
+            ? "Só membros entram — escreva seu nome para ver seus grupos."
             : accessSetupMissing
               ? "Qualquer um entra, escreve o nome e conversa. Sem login."
               : "Entre com seu nome para ver seus grupos."}
@@ -1127,7 +1123,7 @@ export default function App() {
         <div className="notice">
           O controle de acesso ainda não está ativo — rode o arquivo{" "}
           <code>access-setup.sql</code> no banco do projeto para
-          ativar a entrada por solicitação.
+          ativar o controle de acesso.
         </div>
       )}
 
@@ -1135,8 +1131,9 @@ export default function App() {
         <div className="access-card">
           <h2>Entrar no chat</h2>
           <p>
-            Este chat é por solicitação: escreva seu nome para ver os grupos
-            em que você já foi autorizado — ou pedir participação em um deles.
+            Escreva seu nome para entrar nos grupos em que você já foi
+            autorizado. Quem ainda não tem acesso não entra — o nome fica
+            registrado para o Baldo liberar.
           </p>
           <div className="access-row">
             <input
@@ -1156,37 +1153,22 @@ export default function App() {
         </div>
       )}
 
-      {showRequestScreen && (
+      {showBlockedScreen && (
         <div className="access-card">
           <h2>Você ainda não tem acesso a nenhum grupo</h2>
           <p>
-            Olá, <strong>{name.trim()}</strong>. Escolha o grupo e peça
-            participação — o Baldo (administrador) aprova ou não. Enquanto
-            isso, você não vê as mensagens nem os outros grupos.
+            Olá, <strong>{name.trim()}</strong>. Seu nome foi registrado —
+            o Baldo (ou o Vítor, ou o Bonellin) vai liberar sua entrada.
+            Enquanto isso, você não vê as mensagens nem os outros grupos.
           </p>
           <div className="access-row">
-            <select
-              className="group-select"
-              value={requestGroupId ?? ""}
-              onChange={(e) => setRequestGroupId(Number(e.target.value))}
-            >
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-            <button onClick={submitRequest} disabled={requestBusy}>
-              {requestBusy ? "Enviando..." : "Solicitar participação"}
+            <button onClick={() => void checkAccess(name.trim())}>
+              Tentar de novo
+            </button>
+            <button className="link-button" onClick={changeName}>
+              Entrar com outro nome
             </button>
           </div>
-          {myRequests.length > 0 && (
-            <p className="access-note">
-              Solicitação enviada — aguardando aprovação do Baldo
-              {myRequests.length > 1 ? ` (${myRequests.length} pedidos)` : ""}.
-              Assim que ele aprovar, o grupo aparece aqui sozinho.
-            </p>
-          )}
           {error && <p className="error">{error}</p>}
         </div>
       )}
@@ -1210,34 +1192,57 @@ export default function App() {
               </button>
             </div>
 
-            <h3>Solicitações pendentes</h3>
+            <h3>Tentaram entrar (sem acesso)</h3>
+            <p className="access-note">
+              Só Boni (Vítor), Baldo e Bonellin liberam entrada — Beto e
+              Goda não.
+            </p>
             {pendingRequests.length === 0 ? (
-              <p className="access-note">Nenhuma solicitação pendente.</p>
+              <p className="access-note">Ninguém tentando entrar.</p>
             ) : (
               <ul className="admin-list">
                 {pendingRequests.map((r) => (
                   <li key={r.id}>
                     <span>
-                      <strong>{r.name}</strong> pediu para entrar em{" "}
-                      <strong>
-                        {groups.find((g) => g.id === r.group_id)?.name ??
-                          "grupo"}
-                      </strong>{" "}
+                      <strong>{r.name}</strong> tentou entrar{" "}
                       <span className="muted">{formatTime(r.created_at)}</span>
                     </span>
                     <span className="admin-actions">
+                      <select
+                        className="group-select"
+                        value={
+                          approveGroupIds[r.id] ?? groups[0]?.id ?? ""
+                        }
+                        onChange={(e) =>
+                          setApproveGroupIds((prev) => ({
+                            ...prev,
+                            [r.id]: Number(e.target.value),
+                          }))
+                        }
+                      >
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
                       <button
-                        onClick={() => approveRequest(r)}
+                        onClick={() =>
+                          approveRequest(
+                            r,
+                            approveGroupIds[r.id] ?? groups[0]?.id ?? 1
+                          )
+                        }
                         disabled={adminBusy}
                       >
-                        Aprovar
+                        Liberar
                       </button>
                       <button
                         className="cancel-button"
                         onClick={() => rejectRequest(r)}
                         disabled={adminBusy}
                       >
-                        Rejeitar
+                        Ignorar
                       </button>
                     </span>
                   </li>
@@ -1476,7 +1481,7 @@ export default function App() {
 
       <footer className="footer">
         {accessAvailable
-          ? "Acesso por solicitação — não coloque senhas aqui."
+          ? "Só membros entram — não coloque senhas aqui."
           : accessSetupMissing
             ? "Chat aberto — não coloque senhas aqui."
             : "Entre com seu nome para ver seus grupos."}
