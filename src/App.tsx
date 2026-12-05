@@ -89,13 +89,14 @@ function formatTime(iso: string) {
   });
 }
 
-// Cor de cada pessoa nas conversas (ordem do Vítor, 04/12): o Boni é
+// Cor de cada pessoa nas conversas (ordem do Vítor, 04/12): o Bonellin é
 // SEMPRE azul, o Baldo é SEMPRE verde; o resto varia por nome, sempre a
 // mesma cor para o mesmo nome. Paleta sem azul nem verde para ninguém
-// colidir com os dois.
+// colidir com os dois. (Renomeado de Boni para Bonellin em 04/12 — o
+// "boni" continua mapeado para as mensagens antigas ficarem azuis.)
 function colorForName(name: string) {
   const n = name.trim().toLowerCase();
-  if (n.startsWith("boni")) return "#4da3ff";
+  if (n.startsWith("bonellin") || n.startsWith("boni")) return "#4da3ff";
   if (n.startsWith("baldo")) return "#34d399";
   const palette = [
     "#c084fc",
